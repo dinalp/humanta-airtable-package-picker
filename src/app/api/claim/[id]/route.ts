@@ -1,5 +1,76 @@
 import { NextRequest, NextResponse } from 'next/server';
 import base from '@/lib/airtable';
+import { getFromCache, setInCache } from '@/lib/cache';
+
+interface DinnerVendor {
+  id: string;
+  name: string;
+  coverImage: Array<{ url: string; thumbnails?: { large?: { url: string } } }> | null;
+  blurb: string;
+}
+
+interface ExperienceVendor {
+  id: string;
+  name: string;
+  coverImage: Array<{ url: string; thumbnails?: { large?: { url: string } } }> | null;
+  blurb: string;
+  viableDinnerVendors: string[];
+}
+
+interface CachedVendors {
+  dinnerVendors: DinnerVendor[];
+  experienceVendors: ExperienceVendor[];
+}
+
+const CACHE_TTL = 10 * 60 * 1000; // 10 minutes
+
+async function getVendorsForPrecinct(precinct: string): Promise<CachedVendors> {
+  const cacheKey = `vendors:${precinct}`;
+
+  // Check cache first
+  const cached = getFromCache<CachedVendors>(cacheKey);
+  if (cached) {
+    console.log(`Cache hit for precinct: ${precinct}`);
+    return cached;
+  }
+
+  console.log(`Cache miss for precinct: ${precinct}, fetching from Airtable...`);
+
+  // Fetch from Airtable
+  const [dinnerRecords, experienceRecords] = await Promise.all([
+    base('Dinner Vendors')
+      .select({
+        filterByFormula: `{Area} = "${precinct}"`,
+      })
+      .all(),
+    base('Experience Vendors')
+      .select({
+        filterByFormula: `{Area} = "${precinct}"`,
+      })
+      .all(),
+  ]);
+
+  const vendors: CachedVendors = {
+    dinnerVendors: dinnerRecords.map((record) => ({
+      id: record.id,
+      name: record.fields['Vendor name'] as string,
+      coverImage: record.fields['Cover Image'] as Array<{ url: string; thumbnails?: { large?: { url: string } } }> | null,
+      blurb: record.fields['Dinner blurb'] as string,
+    })),
+    experienceVendors: experienceRecords.map((record) => ({
+      id: record.id,
+      name: record.fields['Vendor name'] as string,
+      coverImage: record.fields['Cover Image'] as Array<{ url: string; thumbnails?: { large?: { url: string } } }> | null,
+      blurb: record.fields['Experience blurb'] as string,
+      viableDinnerVendors: (record.fields['Viable Dinner Vendor'] as string[]) || [],
+    })),
+  };
+
+  // Store in cache
+  setInCache(cacheKey, vendors, CACHE_TTL);
+
+  return vendors;
+}
 
 // GET: Fetch a claim by ID and return precinct + matching vendors
 export async function GET(
@@ -9,7 +80,7 @@ export async function GET(
   try {
     const { id } = await params;
 
-    // Fetch the claim record
+    // Always fetch claim fresh (user-specific data)
     const claimRecord = await base('Claims').find(id);
     const precinct = claimRecord.fields['Selected Precinct'] as string;
 
@@ -20,20 +91,8 @@ export async function GET(
       );
     }
 
-    // Fetch dinner vendors matching precinct
-    // Note: Add {Status} = "Active" filter when vendors are marked active
-    const dinnerVendors = await base('Dinner Vendors')
-      .select({
-        filterByFormula: `{Area} = "${precinct}"`,
-      })
-      .all();
-
-    // Fetch experience vendors matching precinct
-    const experienceVendors = await base('Experience Vendors')
-      .select({
-        filterByFormula: `{Area} = "${precinct}"`,
-      })
-      .all();
+    // Get vendors (from cache or Airtable)
+    const vendors = await getVendorsForPrecinct(precinct);
 
     return NextResponse.json({
       claim: {
@@ -42,19 +101,7 @@ export async function GET(
         selectedDinner: claimRecord.fields['Selected Dinner'],
         selectedExperience: claimRecord.fields['Selected Experience'],
       },
-      dinnerVendors: dinnerVendors.map((record) => ({
-        id: record.id,
-        name: record.fields['Vendor name'] as string,
-        coverImage: record.fields['Cover Image'] as Array<{ url: string; thumbnails?: { large?: { url: string } } }>,
-        blurb: record.fields['Dinner blurb'] as string,
-      })),
-      experienceVendors: experienceVendors.map((record) => ({
-        id: record.id,
-        name: record.fields['Vendor name'] as string,
-        coverImage: record.fields['Cover Image'] as Array<{ url: string; thumbnails?: { large?: { url: string } } }>,
-        blurb: record.fields['Experience blurb'] as string,
-        viableDinnerVendors: (record.fields['Viable Dinner Vendor'] as string[]) || [],
-      })),
+      ...vendors,
     });
   } catch (error) {
     console.error('Error fetching claim:', error);

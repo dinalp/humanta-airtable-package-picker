@@ -2,12 +2,12 @@
 
 import { Suspense, useEffect, useState, useCallback, useMemo } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { motion, AnimatePresence } from 'framer-motion';
 import confetti from 'canvas-confetti';
-import SlotCarousel from '@/components/SlotCarousel';
-import { ClaimData, Vendor, ExperienceVendor } from '@/types';
+import FullScreenCarousel from '@/components/FullScreenCarousel';
+import { ClaimData, Vendor } from '@/types';
 
-type AppState = 'loading' | 'ready' | 'spinning' | 'selected' | 'saving' | 'success' | 'error';
-type ActiveCarousel = 'experience' | 'dinner' | null;
+type AppState = 'loading' | 'selecting_experience' | 'selecting_dinner' | 'saving' | 'success' | 'error';
 
 function PackagePicker() {
   const searchParams = useSearchParams();
@@ -19,19 +19,13 @@ function PackagePicker() {
 
   const [selectedExperience, setSelectedExperience] = useState<string | null>(null);
   const [selectedDinner, setSelectedDinner] = useState<string | null>(null);
-  const [isSpinning, setIsSpinning] = useState(false);
 
-  // Track which carousel was last actively changed by the user
-  const [activeCarousel, setActiveCarousel] = useState<ActiveCarousel>(null);
-
-  // Fetch claim data on mount
   useEffect(() => {
     if (!claimId) {
       setState('error');
       setError('No claim ID provided. Please use ?id=recXXX in the URL.');
       return;
     }
-
     fetchClaimData();
   }, [claimId]);
 
@@ -47,7 +41,6 @@ function PackagePicker() {
 
       setData(result);
 
-      // Pre-select first options without triggering filtering
       if (result.experienceVendors.length > 0) {
         setSelectedExperience(result.experienceVendors[0].id);
       }
@@ -55,21 +48,16 @@ function PackagePicker() {
         setSelectedDinner(result.dinnerVendors[0].id);
       }
 
-      setState('ready');
+      setState('selecting_experience');
     } catch (err) {
       setState('error');
       setError(err instanceof Error ? err.message : 'An error occurred');
     }
   };
 
-  // Filter dinner vendors based on selected experience (only when experience carousel is active)
+  // Get filtered dinner vendors based on selected experience
   const filteredDinnerVendors = useMemo(() => {
-    if (!data) return [];
-
-    // Only filter dinners when user is actively selecting experiences
-    if (activeCarousel !== 'experience' || !selectedExperience) {
-      return data.dinnerVendors;
-    }
+    if (!data || !selectedExperience) return data?.dinnerVendors || [];
 
     const selectedExp = data.experienceVendors.find(e => e.id === selectedExperience);
     if (!selectedExp || selectedExp.viableDinnerVendors.length === 0) {
@@ -79,90 +67,30 @@ function PackagePicker() {
     return data.dinnerVendors.filter(d =>
       selectedExp.viableDinnerVendors.includes(d.id)
     );
-  }, [data, selectedExperience, activeCarousel]);
-
-  // Filter experience vendors based on selected dinner (only when dinner carousel is active)
-  const filteredExperienceVendors = useMemo(() => {
-    if (!data) return [];
-
-    // Only filter experiences when user is actively selecting dinners
-    if (activeCarousel !== 'dinner' || !selectedDinner) {
-      return data.experienceVendors;
-    }
-
-    // Return experiences that have this dinner in their viable list
-    const filtered = data.experienceVendors.filter(exp =>
-      exp.viableDinnerVendors.includes(selectedDinner)
-    );
-
-    // If no experiences have this dinner as viable, show all
-    return filtered.length > 0 ? filtered : data.experienceVendors;
-  }, [data, selectedDinner, activeCarousel]);
-
-  // Handle experience selection
-  const handleExperienceSelect = useCallback((expId: string) => {
-    setSelectedExperience(expId);
-    setActiveCarousel('experience');
-
-    if (!data) return;
-
-    const selectedExp = data.experienceVendors.find(e => e.id === expId);
-    if (selectedExp && selectedExp.viableDinnerVendors.length > 0) {
-      // If current dinner is not viable for this experience, switch to first viable
-      if (!selectedExp.viableDinnerVendors.includes(selectedDinner || '')) {
-        setSelectedDinner(selectedExp.viableDinnerVendors[0]);
-      }
-    }
-  }, [data, selectedDinner]);
-
-  // Handle dinner selection
-  const handleDinnerSelect = useCallback((dinnerId: string) => {
-    setSelectedDinner(dinnerId);
-    setActiveCarousel('dinner');
-
-    if (!data) return;
-
-    // Check if current experience has this dinner as viable
-    const currentExp = data.experienceVendors.find(e => e.id === selectedExperience);
-    if (currentExp && currentExp.viableDinnerVendors.length > 0) {
-      if (!currentExp.viableDinnerVendors.includes(dinnerId)) {
-        // Find an experience that has this dinner as viable
-        const compatibleExp = data.experienceVendors.find(exp =>
-          exp.viableDinnerVendors.includes(dinnerId)
-        );
-        if (compatibleExp) {
-          setSelectedExperience(compatibleExp.id);
-        }
-      }
-    }
   }, [data, selectedExperience]);
 
-  const handleSpin = () => {
-    setIsSpinning(true);
-    setState('spinning');
-    setActiveCarousel(null); // Reset so both carousels spin freely
+  // When experience is locked, set dinner to first viable option
+  const handleLockExperience = useCallback(() => {
+    if (!selectedExperience || !data) return;
 
-    // Stop spinning after a delay
-    setTimeout(() => {
-      setIsSpinning(false);
-      setState('selected');
-    }, 2500);
-  };
-
-  const handleLockIn = async () => {
-    if (!selectedExperience || !selectedDinner) {
-      alert('Please select both an experience and a dinner option');
-      return;
-    }
-
-    // Validate the pairing before saving
-    const selectedExp = data?.experienceVendors.find(e => e.id === selectedExperience);
+    // Get viable dinners for this experience
+    const selectedExp = data.experienceVendors.find(e => e.id === selectedExperience);
     if (selectedExp && selectedExp.viableDinnerVendors.length > 0) {
-      if (!selectedExp.viableDinnerVendors.includes(selectedDinner)) {
-        alert('This dinner is not available with the selected experience. Please choose a compatible pairing.');
-        return;
-      }
+      // Set dinner to first viable option
+      setSelectedDinner(selectedExp.viableDinnerVendors[0]);
+    } else if (data.dinnerVendors.length > 0) {
+      setSelectedDinner(data.dinnerVendors[0].id);
     }
+
+    setState('selecting_dinner');
+  }, [selectedExperience, data]);
+
+  const handleChangeExperience = useCallback(() => {
+    setState('selecting_experience');
+  }, []);
+
+  const handleConfirm = async () => {
+    if (!selectedExperience || !selectedDinner) return;
 
     setState('saving');
 
@@ -182,7 +110,6 @@ function PackagePicker() {
         throw new Error(result.error || 'Failed to save selection');
       }
 
-      // Trigger confetti
       triggerConfetti();
       setState('success');
     } catch (err) {
@@ -192,7 +119,7 @@ function PackagePicker() {
   };
 
   const triggerConfetti = useCallback(() => {
-    const duration = 3000;
+    const duration = 4000;
     const animationEnd = Date.now() + duration;
 
     const interval = setInterval(() => {
@@ -204,20 +131,20 @@ function PackagePicker() {
       }
 
       confetti({
-        particleCount: 3,
+        particleCount: 2,
         angle: 60,
         spread: 55,
-        origin: { x: 0, y: 0.7 },
-        colors: ['#ff6b6b', '#ffd93d', '#6bcb77', '#4d96ff'],
+        origin: { x: 0, y: 0.6 },
+        colors: ['#ffffff', '#d4af37', '#c9b037'],
       });
       confetti({
-        particleCount: 3,
+        particleCount: 2,
         angle: 120,
         spread: 55,
-        origin: { x: 1, y: 0.7 },
-        colors: ['#ff6b6b', '#ffd93d', '#6bcb77', '#4d96ff'],
+        origin: { x: 1, y: 0.6 },
+        colors: ['#ffffff', '#d4af37', '#c9b037'],
       });
-    }, 50);
+    }, 40);
   }, []);
 
   const getSelectedVendor = (vendors: Vendor[], id: string | null) => {
@@ -225,26 +152,22 @@ function PackagePicker() {
     return vendors.find((v) => v.id === id);
   };
 
-  // Check if current pairing is valid
-  const isPairingValid = useMemo(() => {
-    if (!data || !selectedExperience || !selectedDinner) return false;
-
-    const selectedExp = data.experienceVendors.find(e => e.id === selectedExperience);
-    if (!selectedExp || selectedExp.viableDinnerVendors.length === 0) {
-      return true; // No restrictions, any pairing is valid
-    }
-
-    return selectedExp.viableDinnerVendors.includes(selectedDinner);
-  }, [data, selectedExperience, selectedDinner]);
-
   // Loading state
   if (state === 'loading') {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-b from-purple-900 via-purple-800 to-indigo-900">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-16 w-16 border-4 border-white border-t-transparent mx-auto mb-4" />
-          <p className="text-white text-lg">Loading your options...</p>
-        </div>
+      <div className="h-screen w-screen bg-neutral-950 flex items-center justify-center">
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          className="text-center"
+        >
+          <motion.div
+            animate={{ rotate: 360 }}
+            transition={{ duration: 2, repeat: Infinity, ease: 'linear' }}
+            className="w-8 h-8 border border-white/20 border-t-white/80 rounded-full mx-auto mb-6"
+          />
+          <p className="text-white/40 text-xs tracking-[0.3em] uppercase">Curating your experience</p>
+        </motion.div>
       </div>
     );
   }
@@ -252,12 +175,15 @@ function PackagePicker() {
   // Error state
   if (state === 'error') {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-b from-red-900 via-red-800 to-red-900 p-4">
-        <div className="text-center bg-white/10 backdrop-blur rounded-2xl p-8 max-w-md">
-          <div className="text-6xl mb-4">😕</div>
-          <h1 className="text-2xl font-bold text-white mb-2">Oops!</h1>
-          <p className="text-red-200">{error}</p>
-        </div>
+      <div className="h-screen w-screen bg-neutral-950 flex items-center justify-center p-8">
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="text-center max-w-md"
+        >
+          <p className="text-white/40 text-xs tracking-[0.3em] uppercase mb-4">Unable to load</p>
+          <p className="text-white/60 text-sm">{error}</p>
+        </motion.div>
       </div>
     );
   }
@@ -268,104 +194,205 @@ function PackagePicker() {
     const selectedDin = getSelectedVendor(data?.dinnerVendors || [], selectedDinner);
 
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-b from-green-800 via-emerald-700 to-teal-800 p-4">
-        <div className="text-center bg-white/10 backdrop-blur rounded-2xl p-8 max-w-md">
-          <div className="text-6xl mb-4">🎉</div>
-          <h1 className="text-3xl font-bold text-white mb-2">You&apos;re Booked!</h1>
-          <p className="text-emerald-200 mb-6">Your perfect night is locked in.</p>
+      <div className="h-screen w-screen bg-neutral-950 flex items-center justify-center p-8">
+        <motion.div
+          initial={{ opacity: 0, scale: 0.95 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }}
+          className="text-center max-w-lg"
+        >
+          <motion.p
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.3 }}
+            className="text-white/40 text-xs tracking-[0.3em] uppercase mb-6"
+          >
+            Confirmed
+          </motion.p>
 
-          <div className="space-y-4 text-left">
-            <div className="bg-white/10 rounded-xl p-4">
-              <p className="text-emerald-300 text-sm uppercase tracking-wide">Experience</p>
-              <p className="text-white font-semibold">{selectedExp?.name}</p>
+          <motion.h1
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.5 }}
+            className="text-white text-4xl sm:text-5xl lg:text-6xl font-light tracking-tight mb-8"
+          >
+            You&apos;re all set
+          </motion.h1>
+
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.7 }}
+            className="space-y-4 text-left border-t border-white/10 pt-8"
+          >
+            <div className="flex justify-between items-baseline">
+              <span className="text-white/40 text-xs tracking-[0.2em] uppercase">Experience</span>
+              <span className="text-white text-sm">{selectedExp?.name}</span>
             </div>
-            <div className="bg-white/10 rounded-xl p-4">
-              <p className="text-emerald-300 text-sm uppercase tracking-wide">Dinner</p>
-              <p className="text-white font-semibold">{selectedDin?.name}</p>
+            <div className="flex justify-between items-baseline">
+              <span className="text-white/40 text-xs tracking-[0.2em] uppercase">Dinner</span>
+              <span className="text-white text-sm">{selectedDin?.name}</span>
             </div>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       </div>
     );
   }
 
-  // Main slot machine UI
-  return (
-    <div className="min-h-screen bg-gradient-to-b from-purple-900 via-purple-800 to-indigo-900 flex flex-col">
-      {/* Header */}
-      <header className="text-center py-4 sm:py-6 px-4">
-        <h1 className="text-2xl sm:text-3xl font-bold text-white mb-1">Mix & Match</h1>
-        <p className="text-purple-200 text-sm sm:text-base">
-          {data?.claim.precinct && `Exploring ${data.claim.precinct}`}
-        </p>
-      </header>
+  const isSelectingExperience = state === 'selecting_experience';
+  const isSelectingDinner = state === 'selecting_dinner';
+  const isSaving = state === 'saving';
 
-      {/* Slot machines */}
-      <div className="flex-1 flex items-center justify-center px-2 sm:px-4">
-        <div className="flex gap-2 sm:gap-6 w-full max-w-lg justify-center">
-          <SlotCarousel
-            title="Experience"
-            vendors={filteredExperienceVendors}
+  // Main UI
+  return (
+    <div className="h-screen w-screen bg-neutral-950 overflow-hidden">
+      {/* Split Screen */}
+      <div className="flex flex-col md:flex-row h-full">
+        {/* Experience Side */}
+        <div className="flex-1 h-1/2 md:h-full relative">
+          <FullScreenCarousel
+            vendors={data?.experienceVendors || []}
             selectedId={selectedExperience}
-            onSelect={handleExperienceSelect}
-            isSpinning={isSpinning}
+            onSelect={setSelectedExperience}
+            side="left"
+            label="Experience"
+            isLocked={isSelectingDinner || isSaving}
+            isDisabled={false}
           />
-          <SlotCarousel
-            title="Dinner"
+        </div>
+
+        {/* Divider */}
+        <div className="hidden md:block w-px bg-white/10" />
+        <div className="md:hidden h-px bg-white/10" />
+
+        {/* Dinner Side */}
+        <div className="flex-1 h-1/2 md:h-full relative">
+          <FullScreenCarousel
             vendors={filteredDinnerVendors}
             selectedId={selectedDinner}
-            onSelect={handleDinnerSelect}
-            isSpinning={isSpinning}
+            onSelect={setSelectedDinner}
+            side="right"
+            label="Dinner"
+            isLocked={isSaving}
+            isDisabled={isSelectingExperience}
+            disabledMessage="Choose your experience first"
           />
         </div>
       </div>
 
-      {/* Pairing warning */}
-      {!isPairingValid && (
-        <div className="mx-4 mb-2 p-3 bg-yellow-500/20 border border-yellow-500/50 rounded-xl text-center">
-          <p className="text-yellow-200 text-sm">
-            ⚠️ This dinner isn&apos;t nearby this experience. Swipe to find a match!
-          </p>
-        </div>
-      )}
-
-      {/* Action buttons */}
-      <div className="p-4 sm:p-6 space-y-3">
-        {state === 'ready' && (
-          <button
-            onClick={handleSpin}
-            className="w-full py-4 bg-gradient-to-r from-yellow-400 to-orange-500 text-gray-900 font-bold text-lg rounded-full shadow-lg hover:shadow-xl transform hover:scale-[1.02] transition-all"
+      {/* Step Indicator */}
+      <div className="fixed top-0 left-0 right-0 z-40 pointer-events-none">
+        <div className="flex flex-col items-center py-6">
+          <motion.p
+            initial={{ opacity: 0, y: -10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.3 }}
+            className="text-white/40 text-[10px] tracking-[0.3em] uppercase mb-2"
           >
-            🎰 Spin to Randomize!
-          </button>
-        )}
-
-        {(state === 'selected' || state === 'ready') && selectedExperience && selectedDinner && (
-          <button
-            onClick={handleLockIn}
-            disabled={state === 'saving' || !isPairingValid}
-            className={`w-full py-4 font-bold text-lg rounded-full shadow-lg transition-all ${
-              isPairingValid
-                ? 'bg-gradient-to-r from-green-400 to-emerald-500 text-white hover:shadow-xl transform hover:scale-[1.02]'
-                : 'bg-gray-500 text-gray-300 cursor-not-allowed'
-            } disabled:opacity-50 disabled:transform-none`}
-          >
-            {state === 'saving' ? (
-              <span className="flex items-center justify-center gap-2">
-                <span className="animate-spin rounded-full h-5 w-5 border-2 border-white border-t-transparent" />
-                Saving...
-              </span>
-            ) : (
-              '🔒 Lock in this Night!'
-            )}
-          </button>
-        )}
-
-        {state === 'spinning' && (
-          <div className="text-center text-white py-4">
-            <p className="text-lg animate-pulse">Spinning...</p>
+            {data?.claim.precinct}
+          </motion.p>
+          <div className="flex items-center gap-3">
+            <div className={`h-[2px] w-8 transition-colors duration-300 ${isSelectingExperience ? 'bg-white' : 'bg-white/30'}`} />
+            <div className={`h-[2px] w-8 transition-colors duration-300 ${isSelectingDinner || isSaving ? 'bg-white' : 'bg-white/30'}`} />
           </div>
-        )}
+        </div>
+      </div>
+
+      {/* Bottom Actions */}
+      <div className="fixed bottom-0 left-0 right-0 z-50">
+        <AnimatePresence mode="wait">
+          {/* Step 1: Lock Experience Button */}
+          {isSelectingExperience && (
+            <motion.div
+              key="lock-experience"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+              transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+              className="flex flex-col items-center pb-8 pt-4 bg-gradient-to-t from-black/80 to-transparent"
+            >
+              <p className="text-white/50 text-xs tracking-[0.2em] uppercase mb-4">
+                Step 1 of 2
+              </p>
+              <button
+                onClick={handleLockExperience}
+                className="group relative px-10 py-4 bg-white text-neutral-900 text-xs tracking-[0.2em] uppercase font-medium hover:bg-neutral-100 transition-all duration-300"
+              >
+                <span className="relative z-10">Lock in Experience</span>
+                <motion.div
+                  className="absolute inset-0 bg-neutral-900"
+                  initial={{ scaleX: 0 }}
+                  whileHover={{ scaleX: 1 }}
+                  transition={{ duration: 0.3 }}
+                  style={{ originX: 0 }}
+                />
+                <span className="absolute inset-0 flex items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity duration-300 z-20 text-xs tracking-[0.2em] uppercase">
+                  Lock in Experience
+                </span>
+              </button>
+            </motion.div>
+          )}
+
+          {/* Step 2: Confirm Dinner Button */}
+          {isSelectingDinner && (
+            <motion.div
+              key="confirm-dinner"
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+              transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+              className="flex flex-col items-center pb-8 pt-4 bg-gradient-to-t from-black/80 to-transparent"
+            >
+              <p className="text-white/50 text-xs tracking-[0.2em] uppercase mb-4">
+                Step 2 of 2
+              </p>
+              <div className="flex items-center gap-4">
+                <button
+                  onClick={handleChangeExperience}
+                  className="px-6 py-4 text-white/60 text-xs tracking-[0.15em] uppercase font-medium hover:text-white transition-colors duration-300"
+                >
+                  ← Change Experience
+                </button>
+                <button
+                  onClick={handleConfirm}
+                  className="group relative px-10 py-4 bg-white text-neutral-900 text-xs tracking-[0.2em] uppercase font-medium hover:bg-neutral-100 transition-all duration-300"
+                >
+                  <span className="relative z-10">Confirm Your Night</span>
+                  <motion.div
+                    className="absolute inset-0 bg-neutral-900"
+                    initial={{ scaleX: 0 }}
+                    whileHover={{ scaleX: 1 }}
+                    transition={{ duration: 0.3 }}
+                    style={{ originX: 0 }}
+                  />
+                  <span className="absolute inset-0 flex items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity duration-300 z-20 text-xs tracking-[0.2em] uppercase">
+                    Confirm Your Night
+                  </span>
+                </button>
+              </div>
+            </motion.div>
+          )}
+
+          {/* Saving State */}
+          {isSaving && (
+            <motion.div
+              key="saving"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="flex flex-col items-center pb-8 pt-4 bg-gradient-to-t from-black/80 to-transparent"
+            >
+              <motion.div
+                animate={{ rotate: 360 }}
+                transition={{ duration: 1.5, repeat: Infinity, ease: 'linear' }}
+                className="w-6 h-6 border border-white/20 border-t-white/80 rounded-full mb-4"
+              />
+              <p className="text-white/60 text-xs tracking-[0.2em] uppercase">
+                Confirming your selection
+              </p>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     </div>
   );
@@ -375,11 +402,8 @@ export default function Home() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen flex items-center justify-center bg-gradient-to-b from-purple-900 via-purple-800 to-indigo-900">
-          <div className="text-center">
-            <div className="animate-spin rounded-full h-16 w-16 border-4 border-white border-t-transparent mx-auto mb-4" />
-            <p className="text-white text-lg">Loading...</p>
-          </div>
+        <div className="h-screen w-screen bg-neutral-950 flex items-center justify-center">
+          <div className="w-8 h-8 border border-white/20 border-t-white/80 rounded-full animate-spin" />
         </div>
       }
     >
